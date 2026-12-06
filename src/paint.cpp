@@ -37,12 +37,20 @@ void paint_node(const std::shared_ptr<LayoutNode>& n,
                 PaintCommand cmd{PaintCmdType::DrawButton, abs_x, n->box.y,
                                  n->box.border_box_w(), n->box.border_box_h(),
                                  "", el->get_attribute("value")};
+                auto bgc = n->style.find("background-color");
+                if (bgc != n->style.end()) cmd.bg_color = bgc->second;
+                auto fgc = n->style.find("color");
+                if (fgc != n->style.end()) cmd.fg_color = fgc->second;
                 out.push_back(cmd);
             } else {
                 PaintCommand cmd{PaintCmdType::DrawInput, abs_x, n->box.y,
                                  n->box.border_box_w(), n->box.border_box_h(),
                                  "", el->get_attribute("value")};
                 cmd.placeholder = el->get_attribute("placeholder");
+                auto bgc = n->style.find("background-color");
+                if (bgc != n->style.end()) cmd.bg_color = bgc->second;
+                auto fgc = n->style.find("color");
+                if (fgc != n->style.end()) cmd.fg_color = fgc->second;
                 out.push_back(cmd);
             }
         } else if (tag == "button") {
@@ -60,6 +68,10 @@ void paint_node(const std::shared_ptr<LayoutNode>& n,
             PaintCommand cmd{PaintCmdType::DrawButton, abs_x, n->box.y,
                              n->box.border_box_w(), n->box.border_box_h(), "",
                              label};
+            auto bgc = n->style.find("background-color");
+            if (bgc != n->style.end()) cmd.bg_color = bgc->second;
+            auto fgc = n->style.find("color");
+            if (fgc != n->style.end()) cmd.fg_color = fgc->second;
             out.push_back(cmd);
         }
     }

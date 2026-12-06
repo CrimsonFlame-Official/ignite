@@ -26,6 +26,8 @@ struct PaintCommand {
     std::string text_align; // DrawText only: "", "left", "center", "right"
     std::string image_url;  // DrawImage only: the <img> src (may be relative)
     std::string placeholder; // DrawInput only: placeholder text
+    std::string bg_color;   // DrawInput/DrawButton only: background-color
+    std::string fg_color;   // DrawInput/DrawButton only: text color
 };
 
 // Walks the layout tree and emits paint commands in tree order.

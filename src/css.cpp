@@ -1,6 +1,7 @@
 // Ignite CSSOM implementation.
 #include "css.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 
@@ -90,6 +91,28 @@ std::vector<Rule> parse_stylesheet(const std::string& css) {
         std::string sel_text = trim(lx.read_until("{"));
         if (lx.eof()) break;
         lx.i++; // consume '{'
+        // @media: only (prefers-color-scheme: dark) is active — Spark's
+        // system runs dark, so pages that ship dark styles get them.
+        // Every other query is skipped (its rules must not apply).
+        if (sel_text.rfind("@media", 0) == 0) {
+            size_t start = lx.i;
+            int depth = 1;
+            while (!lx.eof() && depth > 0) {
+                if (lx.peek() == '{') depth++;
+                else if (lx.peek() == '}') depth--;
+                lx.i++;
+            }
+            std::string inner = css.substr(start, lx.i - start - 1);
+            std::string lower = sel_text;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return std::tolower(c); });
+            if (lower.find("prefers-color-scheme") != std::string::npos &&
+                lower.find("dark") != std::string::npos) {
+                auto inner_rules = parse_stylesheet(inner);
+                rules.insert(rules.end(), inner_rules.begin(), inner_rules.end());
+            }
+            continue;
+        }
         std::vector<Declaration> decls;
         while (!lx.eof() && lx.peek() != '}') {
             lx.skip_ws();

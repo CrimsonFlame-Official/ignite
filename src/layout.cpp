@@ -74,7 +74,7 @@ void expand_box_shorthand(css::ComputedStyle& style, const char* shorthand,
 
 // "background: <color>" is the common single-value form; expand it to
 // background-color so paint can see it. light-dark(light, dark) resolves to
-// the light value (Spark has no dark mode yet).
+// the dark value (Spark runs dark).
 void expand_background_shorthand(css::ComputedStyle& style) {
     auto it = style.find("background");
     if (it == style.end() || style.count("background-color")) return;
@@ -83,11 +83,14 @@ void expand_background_shorthand(css::ComputedStyle& style) {
     if (a == std::string::npos) return;
     size_t b = v.find_last_not_of(" \t\n\r");
     v = v.substr(a, b - a + 1);
-    // light-dark(light, dark): take the light value.
+    // light-dark(light, dark): take the dark value.
     if (v.rfind("light-dark(", 0) == 0) {
         size_t comma = v.find(',');
-        if (comma == std::string::npos) return;
-        v = v.substr(11, comma - 11);
+        size_t close = v.rfind(')');
+        if (comma == std::string::npos || close == std::string::npos ||
+            close <= comma)
+            return;
+        v = v.substr(comma + 1, close - comma - 1);
         a = v.find_first_not_of(" \t\n\r");
         if (a == std::string::npos) return;
         b = v.find_last_not_of(" \t\n\r");
