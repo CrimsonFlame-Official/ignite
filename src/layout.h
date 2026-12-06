@@ -40,8 +40,10 @@ struct LayoutNode {
 std::shared_ptr<LayoutNode> build_layout_tree(const std::shared_ptr<Node>& root,
                                               const std::vector<css::Rule>& rules);
 
-// Runs the two-pass reflow. viewport_w is the initial containing-block width.
-void reflow(const std::shared_ptr<LayoutNode>& root, double viewport_w);
+// Runs the two-pass reflow. viewport_w is the initial containing-block width;
+// viewport_h backs "vh" units (defaults to 600 when the host doesn't know it).
+void reflow(const std::shared_ptr<LayoutNode>& root, double viewport_w,
+            double viewport_h = 600.0);
 
 std::string layout_debug_string(const std::shared_ptr<LayoutNode>& node, int depth = 0);
 

@@ -1,19 +1,104 @@
 // Ignite layout implementation.
 #include "layout.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace ignite {
 
 namespace {
-// Lengths: "12px" -> 12.0, "50%" -> fraction of containing block, else 0.
-double parse_length(const std::string& v, double containing) {
-    if (v.empty()) return 0;
-    if (v.size() > 2 && v.compare(v.size() - 2, 2, "px") == 0)
-        return std::stod(v.substr(0, v.size() - 2));
-    if (!v.empty() && v.back() == '%')
-        return containing * std::stod(v.substr(0, v.size() - 1)) / 100.0;
-    try { return std::stod(v); } catch (...) { return 0; }
+// Lengths: "12px" -> 12.0, "50%" -> fraction of containing block,
+// "2em" -> 2 * font_px (v0: fixed 16px font), "25vh" -> 25% of the
+// viewport height, "auto"/"none"/"" -> 0 (callers test "auto" separately).
+double parse_length(const std::string& v, double containing, double viewport_h,
+                    double font_px = 16.0) {
+    if (v.empty() || v == "auto" || v == "none") return 0;
+    try {
+        if (v.size() > 2 && v.compare(v.size() - 2, 2, "px") == 0)
+            return std::stod(v.substr(0, v.size() - 2));
+        if (v.size() > 2 && v.compare(v.size() - 2, 2, "em") == 0)
+            return std::stod(v.substr(0, v.size() - 2)) * font_px;
+        if (v.size() > 2 && v.compare(v.size() - 2, 2, "vh") == 0)
+            return std::stod(v.substr(0, v.size() - 2)) * viewport_h / 100.0;
+        if (!v.empty() && v.back() == '%')
+            return containing * std::stod(v.substr(0, v.size() - 1)) / 100.0;
+        return std::stod(v);
+    } catch (...) {
+        return 0;
+    }
+}
+
+// Expands "margin"/"padding" shorthands into longhands (CSS 1-4 value form).
+// Only fills longhands that are not already set, so an explicit longhand wins.
+void expand_box_shorthand(css::ComputedStyle& style, const char* shorthand,
+                          const char* top, const char* right, const char* bottom,
+                          const char* left) {
+    auto it = style.find(shorthand);
+    if (it == style.end()) return;
+    std::vector<std::string> vals;
+    std::string cur;
+    for (char c : it->second) {
+        if (c == ' ' || c == '\t') {
+            if (!cur.empty()) {
+                vals.push_back(cur);
+                cur.clear();
+            }
+        } else {
+            cur += c;
+        }
+    }
+    if (!cur.empty()) vals.push_back(cur);
+    if (vals.empty()) return;
+    std::string t, r, b, l;
+    if (vals.size() == 1) {
+        t = r = b = l = vals[0];
+    } else if (vals.size() == 2) {
+        t = b = vals[0];
+        r = l = vals[1];
+    } else if (vals.size() == 3) {
+        t = vals[0];
+        r = l = vals[1];
+        b = vals[2];
+    } else {
+        t = vals[0];
+        r = vals[1];
+        b = vals[2];
+        l = vals[3];
+    }
+    if (!style.count(top)) style[top] = t;
+    if (!style.count(right)) style[right] = r;
+    if (!style.count(bottom)) style[bottom] = b;
+    if (!style.count(left)) style[left] = l;
+}
+
+// "background: <color>" is the common single-value form; expand it to
+// background-color so paint can see it. light-dark(light, dark) resolves to
+// the light value (Spark has no dark mode yet).
+void expand_background_shorthand(css::ComputedStyle& style) {
+    auto it = style.find("background");
+    if (it == style.end() || style.count("background-color")) return;
+    std::string v = it->second;
+    size_t a = v.find_first_not_of(" \t\n\r");
+    if (a == std::string::npos) return;
+    size_t b = v.find_last_not_of(" \t\n\r");
+    v = v.substr(a, b - a + 1);
+    // light-dark(light, dark): take the light value.
+    if (v.rfind("light-dark(", 0) == 0) {
+        size_t comma = v.find(',');
+        if (comma == std::string::npos) return;
+        v = v.substr(11, comma - 11);
+        a = v.find_first_not_of(" \t\n\r");
+        if (a == std::string::npos) return;
+        b = v.find_last_not_of(" \t\n\r");
+        v = v.substr(a, b - a + 1);
+    }
+    // Only the first token can be the color ("red url(x)" -> "red").
+    size_t sp = v.find_first_of(" \t");
+    if (sp != std::string::npos) v = v.substr(0, sp);
+    if (!v.empty() && (v[0] == '#' || v == "transparent" ||
+                       (v[0] >= 'a' && v[0] <= 'z') || (v[0] >= 'A' && v[0] <= 'Z')))
+        style["background-color"] = v;
 }
 
 bool is_hidden_tag(const std::string& tag) {
@@ -80,6 +165,12 @@ std::shared_ptr<LayoutNode> convert(const std::shared_ptr<Node>& node,
         for (auto& d : css::parse_declarations(inline_css))
             style[d.property] = d.value;
     }
+    // Expand box shorthands so layout can read the longhands.
+    expand_box_shorthand(style, "margin", "margin-top", "margin-right",
+                         "margin-bottom", "margin-left");
+    expand_box_shorthand(style, "padding", "padding-top", "padding-right",
+                         "padding-bottom", "padding-left");
+    expand_background_shorthand(style);
 
     auto disp = style.find("display");
     if (disp != style.end() && disp->second == "none") return nullptr;
@@ -99,57 +190,106 @@ std::shared_ptr<LayoutNode> convert(const std::shared_ptr<Node>& node,
 }
 
 // Pass 1: top-down. Resolve widths, x/y origins; recurse.
-void pass1(const std::shared_ptr<LayoutNode>& n, double containing_w, double cursor_y) {
+void pass1(const std::shared_ptr<LayoutNode>& n, double containing_w, double cursor_y,
+           double viewport_h) {
     auto& b = n->box;
     auto get = [&](const char* prop) {
         auto it = n->style.find(prop);
         return it == n->style.end() ? "" : it->second;
     };
-    b.margin_l = parse_length(get("margin-left"), containing_w);
-    b.margin_r = parse_length(get("margin-right"), containing_w);
-    b.pad_l = parse_length(get("padding-left"), containing_w);
-    b.pad_r = parse_length(get("padding-right"), containing_w);
-    b.border_l = parse_length(get("border-left-width"), containing_w);
-    b.border_r = parse_length(get("border-right-width"), containing_w);
+    std::string ml_s = get("margin-left"), mr_s = get("margin-right");
+    bool ml_auto = ml_s == "auto", mr_auto = mr_s == "auto";
+    b.margin_l = ml_auto ? 0 : parse_length(ml_s, containing_w, viewport_h);
+    b.margin_r = mr_auto ? 0 : parse_length(mr_s, containing_w, viewport_h);
+    b.pad_l = parse_length(get("padding-left"), containing_w, viewport_h);
+    b.pad_r = parse_length(get("padding-right"), containing_w, viewport_h);
+    b.pad_t = parse_length(get("padding-top"), containing_w, viewport_h);
+    b.pad_b = parse_length(get("padding-bottom"), containing_w, viewport_h);
+    b.border_l = parse_length(get("border-left-width"), containing_w, viewport_h);
+    b.border_r = parse_length(get("border-right-width"), containing_w, viewport_h);
+    b.border_t = parse_length(get("border-top-width"), containing_w, viewport_h);
+    b.border_b = parse_length(get("border-bottom-width"), containing_w, viewport_h);
 
     double avail = containing_w - b.margin_l - b.margin_r;
     std::string w = get("width");
-    b.content_w = w.empty() ? avail - b.pad_l - b.pad_r - b.border_l - b.border_r
-                            : parse_length(w, containing_w);
+    std::string mw = get("max-width");
+    if (!w.empty() && w != "auto") {
+        b.content_w = parse_length(w, containing_w, viewport_h);
+    } else {
+        b.content_w = avail - b.pad_l - b.pad_r - b.border_l - b.border_r;
+        if (!mw.empty() && mw != "none") {
+            double m = parse_length(mw, containing_w, viewport_h);
+            if (b.content_w > m) b.content_w = m;
+        }
+    }
     if (b.content_w < 0) b.content_w = 0;
 
+    // "auto" side margins split the leftover space (block centering).
+    if (ml_auto || mr_auto) {
+        double used = b.content_w + b.pad_l + b.pad_r + b.border_l + b.border_r;
+        double leftover = containing_w - used;
+        if (leftover < 0) leftover = 0;
+        if (ml_auto && mr_auto) b.margin_l = b.margin_r = leftover / 2;
+        else if (ml_auto) b.margin_l = leftover;
+        else b.margin_r = leftover;
+    }
+
     b.x = b.margin_l;
-    b.y = cursor_y + parse_length(get("margin-top"), containing_w);
+    b.y = cursor_y + parse_length(get("margin-top"), containing_w, viewport_h);
 
     double child_y = b.y + b.border_t + b.pad_t;
     double child_w = b.content_w;
     for (auto& c : n->children) {
         if (c->dom_node && c->dom_node->type() == NodeType::Text) {
-            // anonymous inline: simple line box advance (v0: fixed metrics)
+            // anonymous inline: estimate wrapped lines (v0: fixed metrics,
+            // 8px/char, 16px line-height). Explicit newlines force breaks;
+            // long segments wrap at the content width.
+            auto* t = static_cast<TextNode*>(c->dom_node.get());
+            const std::string& s = t->content();
+            int lines = 0;
+            size_t seg_start = 0;
+            while (true) {
+                size_t nl = s.find('\n', seg_start);
+                size_t seg_len = (nl == std::string::npos) ? s.size() - seg_start
+                                                           : nl - seg_start;
+                // A trailing newline adds no extra line.
+                if (seg_start >= s.size() && lines > 0) break;
+                double seg_w = static_cast<double>(seg_len) * 8.0;
+                int seg_lines = std::max(
+                    1, (int)std::ceil(seg_w / std::max(1.0, child_w)));
+                lines += seg_lines;
+                if (nl == std::string::npos) break;
+                seg_start = nl + 1;
+            }
+            if (lines < 1) lines = 1;
             c->box.content_w = child_w;
-            c->box.content_h = 16.0; // TODO: real text metrics
+            c->box.content_h = lines * 16.0;
             c->box.x = 0;
             c->box.y = child_y;
-            child_y += 16.0;
+            child_y += c->box.content_h;
             continue;
         }
-        pass1(c, child_w, child_y);
+        pass1(c, child_w, child_y, viewport_h);
         child_y = c->box.y + c->box.border_box_h() +
-                  parse_length(c->style.count("margin-bottom") ? c->style.at("margin-bottom") : "", containing_w);
+                  parse_length(c->style.count("margin-bottom")
+                                   ? c->style.at("margin-bottom")
+                                   : "",
+                               containing_w, viewport_h);
     }
     // stash end cursor for pass 2
     b.content_h = child_y - (b.y + b.border_t + b.pad_t); // provisional
 }
 
 // Pass 2: bottom-up. Explicit heights win; otherwise use accumulated children.
-void pass2(const std::shared_ptr<LayoutNode>& n, double containing_w) {
+void pass2(const std::shared_ptr<LayoutNode>& n, double containing_w,
+           double viewport_h) {
     for (auto& c : n->children) {
         if (c->dom_node && c->dom_node->type() == NodeType::Text) continue;
-        pass2(c, n->box.content_w);
+        pass2(c, n->box.content_w, viewport_h);
     }
     auto it = n->style.find("height");
     if (it != n->style.end() && !it->second.empty() && it->second != "auto") {
-        n->box.content_h = parse_length(it->second, containing_w);
+        n->box.content_h = parse_length(it->second, containing_w, viewport_h);
     }
     // else keep pass-1 provisional height from children
     auto& b = n->box;
@@ -158,10 +298,10 @@ void pass2(const std::shared_ptr<LayoutNode>& n, double containing_w) {
         auto it2 = n->style.find(prop);
         return it2 == n->style.end() ? "" : it2->second;
     };
-    b.pad_t = parse_length(get("padding-top"), containing_w);
-    b.pad_b = parse_length(get("padding-bottom"), containing_w);
-    b.border_t = parse_length(get("border-top-width"), containing_w);
-    b.border_b = parse_length(get("border-bottom-width"), containing_w);
+    b.pad_t = parse_length(get("padding-top"), containing_w, viewport_h);
+    b.pad_b = parse_length(get("padding-bottom"), containing_w, viewport_h);
+    b.border_t = parse_length(get("border-top-width"), containing_w, viewport_h);
+    b.border_b = parse_length(get("border-bottom-width"), containing_w, viewport_h);
 }
 } // namespace
 
@@ -170,9 +310,10 @@ std::shared_ptr<LayoutNode> build_layout_tree(const std::shared_ptr<Node>& root,
     return convert(root, rules);
 }
 
-void reflow(const std::shared_ptr<LayoutNode>& root, double viewport_w) {
-    pass1(root, viewport_w, 0.0);
-    pass2(root, viewport_w);
+void reflow(const std::shared_ptr<LayoutNode>& root, double viewport_w,
+            double viewport_h) {
+    pass1(root, viewport_w, 0.0, viewport_h);
+    pass2(root, viewport_w, viewport_h);
 }
 
 std::string layout_debug_string(const std::shared_ptr<LayoutNode>& node, int depth) {

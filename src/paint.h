@@ -20,6 +20,7 @@ struct PaintCommand {
     double x, y, w, h;
     std::string color; // css color string, e.g. "#ff0000" or "red"
     std::string text;  // DrawText only
+    std::string text_align; // DrawText only: "", "left", "center", "right"
 };
 
 // Walks the layout tree and emits paint commands in tree order.
