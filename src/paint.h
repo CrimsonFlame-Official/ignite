@@ -13,6 +13,9 @@ enum class PaintCmdType {
     FillRect,
     DrawText,
     DrawBorder,
+    DrawImage,
+    DrawInput,
+    DrawButton,
 };
 
 struct PaintCommand {
@@ -21,6 +24,8 @@ struct PaintCommand {
     std::string color; // css color string, e.g. "#ff0000" or "red"
     std::string text;  // DrawText only
     std::string text_align; // DrawText only: "", "left", "center", "right"
+    std::string image_url;  // DrawImage only: the <img> src (may be relative)
+    std::string placeholder; // DrawInput only: placeholder text
 };
 
 // Walks the layout tree and emits paint commands in tree order.

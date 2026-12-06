@@ -23,14 +23,66 @@ void paint_node(const std::shared_ptr<LayoutNode>& n,
         out.push_back({PaintCmdType::FillRect, abs_x, n->box.y,
                        n->box.border_box_w(), n->box.border_box_h(), bg->second, ""});
     }
+    if (n->dom_node && n->dom_node->type() == NodeType::Element) {
+        auto* el = static_cast<ElementNode*>(n->dom_node.get());
+        std::string tag = el->tag_name();
+        if (tag == "img") {
+            PaintCommand cmd{PaintCmdType::DrawImage, abs_x, n->box.y,
+                             n->box.border_box_w(), n->box.border_box_h(), "", ""};
+            cmd.image_url = el->get_attribute("src");
+            out.push_back(cmd);
+        } else if (tag == "input") {
+            std::string type = el->get_attribute("type");
+            if (type == "submit" || type == "button" || type == "reset") {
+                PaintCommand cmd{PaintCmdType::DrawButton, abs_x, n->box.y,
+                                 n->box.border_box_w(), n->box.border_box_h(),
+                                 "", el->get_attribute("value")};
+                out.push_back(cmd);
+            } else {
+                PaintCommand cmd{PaintCmdType::DrawInput, abs_x, n->box.y,
+                                 n->box.border_box_w(), n->box.border_box_h(),
+                                 "", el->get_attribute("value")};
+                cmd.placeholder = el->get_attribute("placeholder");
+                out.push_back(cmd);
+            }
+        } else if (tag == "button") {
+            // Label from all descendant text; the text runs inside are
+            // skipped below so the label is not drawn twice.
+            std::string label;
+            std::vector<std::shared_ptr<Node>> stack{n->dom_node};
+            while (!stack.empty()) {
+                auto cur = stack.back();
+                stack.pop_back();
+                if (cur->type() == NodeType::Text)
+                    label += static_cast<TextNode*>(cur.get())->content();
+                for (auto& c : cur->children()) stack.push_back(c);
+            }
+            PaintCommand cmd{PaintCmdType::DrawButton, abs_x, n->box.y,
+                             n->box.border_box_w(), n->box.border_box_h(), "",
+                             label};
+            out.push_back(cmd);
+        }
+    }
     if (n->dom_node && n->dom_node->type() == NodeType::Text) {
-        auto* t = static_cast<TextNode*>(n->dom_node.get());
-        auto fg = n->style.find("color");
-        PaintCommand cmd{PaintCmdType::DrawText, abs_x, n->box.y,
-                         n->box.content_w, n->box.content_h,
-                         fg == n->style.end() ? "#000000" : fg->second, t->content()};
-        cmd.text_align = align;
-        out.push_back(cmd);
+        // Text inside a <button> is drawn by the button's DrawButton
+        // command (its label), not as its own run.
+        bool inside_button = false;
+        for (auto p = n->dom_node->parent(); p; p = p->parent()) {
+            if (p->type() == NodeType::Element &&
+                static_cast<ElementNode*>(p.get())->tag_name() == "button") {
+                inside_button = true;
+                break;
+            }
+        }
+        if (!inside_button) {
+            auto* t = static_cast<TextNode*>(n->dom_node.get());
+            auto fg = n->style.find("color");
+            PaintCommand cmd{PaintCmdType::DrawText, abs_x, n->box.y,
+                             n->box.content_w, n->box.content_h,
+                             fg == n->style.end() ? "#000000" : fg->second, t->content()};
+            cmd.text_align = align;
+            out.push_back(cmd);
+        }
     }
     double child_acc_x = abs_x + n->box.border_l + n->box.pad_l;
     for (auto& c : n->children) paint_node(c, out, child_acc_x, align);
